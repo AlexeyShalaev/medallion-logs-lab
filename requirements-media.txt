@@ -1,0 +1,3 @@
+# Only for scripts/make_media.py (slide images). The lab itself needs requirements.txt alone.
+# After installing: python -m playwright install chromium
+playwright>=1.49
