@@ -26,8 +26,8 @@ def table(headers: list[str], rows: list[tuple]) -> str:
 
 def print_run(result: RunResult) -> None:
     print("\n== Хронология (время симуляции) ==")
-    for minute, text in result.events:
-        print(f"  {minute_label(minute):>6}  {text}")
+    for e in result.events:
+        print(f"  {minute_label(e.minute):>6}  {e.text}")
 
     print("\n== Часы bronze ==")
     print(table(

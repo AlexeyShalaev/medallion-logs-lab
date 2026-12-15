@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import shutil
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import zstandard
 
 from .config import START, Settings
 from .silver import export_hour
 from .storage import (
-    BaselineDB, FactsDB, ObjectStore, Pod, body_key, fact_row, disk_size, hour_prefix,
+    BaselineDB, FactsDB, ObjectStore, Pod, body_key, fact_row, disk_size, hour_prefix, ts,
 )
 from .synth import Synth
 
@@ -24,6 +26,13 @@ def bronze_hour_removable(hour_end: datetime, read_until: dict[str, datetime],
     read_by_all = all(until >= hour_end for until in read_until.values())
     retention_passed = now - hour_end >= retention
     return read_by_all and retention_passed
+
+
+@dataclass
+class Event:
+    minute: int
+    kind: str
+    text: str
 
 
 @dataclass
@@ -45,8 +54,9 @@ class RunResult:
     facts_db_bytes: int = 0
     lost_on_death: int = 0
     breaker_trips: int = 0
-    events: list[tuple[int, str]] = field(default_factory=list)
+    events: list[Event] = field(default_factory=list)
     hours: list[HourLog] = field(default_factory=list)
+    metrics: list[dict] = field(default_factory=list)
 
 
 def minute_label(minute: int) -> str:
@@ -76,8 +86,8 @@ def run(settings: Settings) -> RunResult:
     hours = [HourLog(START + timedelta(hours=h)) for h in range(settings.minutes // 60)]
     result.hours = hours
 
-    def event(minute: int, text: str) -> None:
-        result.events.append((minute, text))
+    def event(minute: int, kind: str, text: str) -> None:
+        result.events.append(Event(minute, kind, text))
 
     outage_start, outage_end = settings.store_outage
     pause_start, pause_end = settings.traces_pause
@@ -87,15 +97,15 @@ def run(settings: Settings) -> RunResult:
 
         store.available = not (outage_start <= t < outage_end)
         if t == outage_start:
-            event(t, "объектное хранилище недоступно: тела копятся в спулах подов")
+            event(t, "store_down", "объектное хранилище недоступно: тела копятся в спулах подов")
         if t == outage_end:
-            event(t, "объектное хранилище вернулось: поды выгружают спулы")
+            event(t, "store_up", "объектное хранилище вернулось: поды выгружают спулы")
         if t == pause_start:
-            event(t, "потребитель traces встал на паузу")
+            event(t, "traces_paused", "потребитель traces встал на паузу")
         if t == pause_end:
-            event(t, "потребитель traces продолжил чтение")
+            event(t, "traces_resumed", "потребитель traces продолжил чтение")
         if t == settings.minutes:
-            event(t, "нагрузка закончилась, конвейер дочищает хвосты")
+            event(t, "load_end", "нагрузка закончилась, конвейер дочищает хвосты")
 
         # 1. Requests: facts go to the database in one batch, bodies to the pod's local spool.
         if t < settings.minutes:
@@ -124,7 +134,7 @@ def run(settings: Settings) -> RunResult:
         if t == settings.dead_at and pods[settings.dead_pod].alive:
             lost = pods[settings.dead_pod].die()
             result.lost_on_death = lost
-            event(t, f"{settings.dead_pod} умер вместе с диском: в спуле было {lost} тел")
+            event(t, "pod_died", f"{settings.dead_pod} умер вместе с диском: в спуле было {lost} тел")
 
         # 3. Background upload, then every live pod reports its mark.
         for pod in pods.values():
@@ -136,7 +146,7 @@ def run(settings: Settings) -> RunResult:
 
         # 4. A silent pod gets a verdict and stops holding the watermark.
         for dead in facts.declare_dead(now, settings.verdict_minutes):
-            event(t, f"{dead} молчит {settings.verdict_minutes} мин: признан мёртвым, водяной знак идёт дальше")
+            event(t, "pod_declared_dead", f"{dead} молчит {settings.verdict_minutes} мин: признан мёртвым, водяной знак идёт дальше")
 
         watermark = facts.watermark()
 
@@ -152,7 +162,7 @@ def run(settings: Settings) -> RunResult:
             facts.set_hour(log.hour, "exported_at", now)
             facts.advance("silver", end)
             lost_note = f", тел потеряно: {log.lost} (названы в content_lost)" if log.lost else ""
-            event(t, f"час {log.hour:%H}:00 полон по водяному знаку → silver, строк {log.rows}{lost_note}")
+            event(t, "hour_exported", f"час {log.hour:%H}:00 полон по водяному знаку → silver, строк {log.rows}{lost_note}")
 
         # 6. The trace viewer reads bronze up to the watermark unless it is paused.
         if watermark is not None and not (pause_start <= t < pause_end):
@@ -168,13 +178,39 @@ def run(settings: Settings) -> RunResult:
                 log.deleted_objects = store.delete_prefix(hour_prefix(log.hour))
                 log.cleaned_minute = t
                 facts.set_hour(log.hour, "cleaned_at", now)
-                event(t, f"час {log.hour:%H}:00 прочитан всеми потребителями → bronze удалён, объектов {log.deleted_objects}")
+                event(t, "hour_cleaned", f"час {log.hour:%H}:00 прочитан всеми потребителями → bronze удалён, объектов {log.deleted_objects}")
 
+        result.metrics.append(minute_metrics(t, now, store, pods, watermark, read_until, hours))
         facts.commit()
 
+    write_metrics(data / "metrics.csv", result.metrics)
     result.breaker_trips = sum(p.breaker_trips for p in pods.values())
     facts.close()
     baseline.close()
     result.facts_db_bytes = disk_size(data / "bronze-facts.sqlite")
     result.baseline_db_bytes = disk_size(data / "baseline-all-in-one.sqlite")
     return result
+
+
+def minute_metrics(t: int, now: datetime, store: ObjectStore, pods: dict[str, Pod],
+                   watermark: datetime | None, read_until: dict[str, datetime], hours: list[HourLog]) -> dict:
+    """One row of metrics.csv. Reads state only: collecting metrics must not change the run."""
+    row: dict = {"minute": t, "store_available": int(store.available)}
+    for pod in pods.values():
+        row[f"spool_{pod.name}"] = len(pod.pending) if pod.alive else ""
+    row["watermark"] = ts(watermark) if watermark else ""
+    row["watermark_lag_min"] = int((now - watermark).total_seconds() // 60) if watermark else ""
+    for consumer in CONSUMERS:
+        row[f"read_until_{consumer}"] = ts(read_until[consumer])
+    row["bronze_objects"] = store.objects
+    row["bronze_bytes"] = store.bytes
+    row["hours_in_silver"] = sum(h.exported_minute is not None for h in hours)
+    row["hours_cleaned"] = sum(h.cleaned_minute is not None for h in hours)
+    return row
+
+
+def write_metrics(path: Path, rows: list[dict]) -> None:
+    with path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
