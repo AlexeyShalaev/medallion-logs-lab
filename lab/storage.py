@@ -210,9 +210,10 @@ class FactsDB:
             (ts(until), consumer, ts(until)),
         )
 
-    def slowest_consumer(self) -> datetime:
-        (value,) = self.conn.execute("SELECT MIN(read_until) FROM consumers").fetchone()
-        return parse_ts(value)
+    def read_until(self) -> dict[str, datetime]:
+        return {name: parse_ts(value) for name, value in self.conn.execute(
+            "SELECT name, read_until FROM consumers ORDER BY name"
+        )}
 
     def rows_between(self, start: datetime, end: datetime) -> list[tuple]:
         return self.conn.execute(

@@ -19,6 +19,13 @@ from .synth import Synth
 CONSUMERS = ("silver", "traces")
 
 
+def bronze_hour_removable(hour_end: datetime, read_until: dict[str, datetime],
+                          now: datetime, retention: timedelta) -> bool:
+    read_by_all = all(until >= hour_end for until in read_until.values())
+    retention_passed = now - hour_end >= retention
+    return read_by_all and retention_passed
+
+
 @dataclass
 class HourLog:
     hour: datetime
@@ -152,12 +159,12 @@ def run(settings: Settings) -> RunResult:
             facts.advance("traces", watermark)
 
         # 7. Bronze is a buffer: an hour goes once every consumer has read it and retention has passed.
-        slowest = facts.slowest_consumer()
+        read_until = facts.read_until()
         for log in hours:
             if log.exported_minute is None or log.cleaned_minute is not None:
                 continue
             end = log.hour + timedelta(hours=1)
-            if slowest >= end and now - end >= timedelta(minutes=settings.retention_minutes):
+            if bronze_hour_removable(end, read_until, now, timedelta(minutes=settings.retention_minutes)):
                 log.deleted_objects = store.delete_prefix(hour_prefix(log.hour))
                 log.cleaned_minute = t
                 facts.set_hour(log.hour, "cleaned_at", now)
