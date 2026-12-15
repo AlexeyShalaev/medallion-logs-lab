@@ -52,6 +52,9 @@ class ObjectStore:
         self.root = root
         self.root.mkdir(parents=True, exist_ok=True)
         self.available = True
+        # Kept up to date on put and delete, so the run can chart bronze every minute without walking the folder.
+        self.objects = 0
+        self.bytes = 0
 
     def put(self, key: str, data: bytes) -> None:
         if not self.available:
@@ -60,7 +63,12 @@ class ObjectStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_bytes(data)
+        if path.exists():
+            self.bytes -= path.stat().st_size
+        else:
+            self.objects += 1
         os.replace(tmp, path)
+        self.bytes += len(data)
 
     def get(self, key: str) -> bytes | None:
         path = self.root / key
@@ -70,9 +78,11 @@ class ObjectStore:
         path = self.root / prefix
         if not path.exists():
             return 0
-        count = sum(1 for f in path.rglob("*") if f.is_file())
+        files = [f for f in path.rglob("*") if f.is_file()]
+        self.objects -= len(files)
+        self.bytes -= sum(f.stat().st_size for f in files)
         shutil.rmtree(path)
-        return count
+        return len(files)
 
 
 class Pod:
@@ -210,9 +220,10 @@ class FactsDB:
             (ts(until), consumer, ts(until)),
         )
 
-    def slowest_consumer(self) -> datetime:
-        (value,) = self.conn.execute("SELECT MIN(read_until) FROM consumers").fetchone()
-        return parse_ts(value)
+    def read_until(self) -> dict[str, datetime]:
+        return {name: parse_ts(value) for name, value in self.conn.execute(
+            "SELECT name, read_until FROM consumers ORDER BY name"
+        )}
 
     def rows_between(self, start: datetime, end: datetime) -> list[tuple]:
         return self.conn.execute(

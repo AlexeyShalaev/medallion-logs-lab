@@ -1,4 +1,4 @@
-"""Command line: `python -m lab run` and `python -m lab gold`."""
+"""Command line: `python -m lab run`, `python -m lab gold` and `python -m lab report`."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from pathlib import Path
 from .config import SMALL, Settings
 from .gold import build_gold, silver_counts
 from .pipeline import RunResult, minute_label, run
+from .report import build_report, save_run
 
 
 def mb(n: int) -> str:
@@ -26,8 +27,8 @@ def table(headers: list[str], rows: list[tuple]) -> str:
 
 def print_run(result: RunResult) -> None:
     print("\n== Хронология (время симуляции) ==")
-    for minute, text in result.events:
-        print(f"  {minute_label(minute):>6}  {text}")
+    for e in result.events:
+        print(f"  {minute_label(e.minute):>6}  {e.text}")
 
     print("\n== Часы bronze ==")
     print(table(
@@ -50,10 +51,12 @@ def print_run(result: RunResult) -> None:
     print(f"  срабатываний предохранителя:       {result.breaker_trips}")
 
 
-def print_gold(data_dir: Path) -> None:
-    for name, (headers, rows) in build_gold(data_dir).items():
+def print_gold(data_dir: Path) -> dict[str, tuple[list[str], list[tuple]]]:
+    gold = build_gold(data_dir)
+    for name, (headers, rows) in gold.items():
         print(f"\n== gold/{name}.csv ==")
         print(table(headers, rows))
+    return gold
 
 
 def checks(settings: Settings, result: RunResult) -> list[tuple[str, bool]]:
@@ -83,21 +86,33 @@ def main(argv: list[str] | None = None) -> int:
     run_cmd.add_argument("--data-dir", type=Path, default=Path("data"))
     gold_cmd = sub.add_parser("gold", help="пересобрать gold из готового silver")
     gold_cmd.add_argument("--data-dir", type=Path, default=Path("data"))
+    report_cmd = sub.add_parser("report", help="пересобрать data/report.html из metrics.csv и run.json")
+    report_cmd.add_argument("--data-dir", type=Path, default=Path("data"))
     args = parser.parse_args(argv)
 
     if args.command == "gold":
         print_gold(args.data_dir)
         return 0
+    if args.command == "report":
+        missing = [name for name in ("metrics.csv", "run.json") if not (args.data_dir / name).is_file()]
+        if missing:
+            print(f"Нет {', '.join(missing)} в {args.data_dir.as_posix()}: сначала выполните python -m lab run")
+            return 1
+        print(f"Отчёт: {build_report(args.data_dir).as_posix()}")
+        return 0
 
     settings = replace(SMALL if args.small else Settings(), data_dir=args.data_dir)
     result = run(settings)
     print_run(result)
-    print_gold(settings.data_dir)
+    gold = print_gold(settings.data_dir)
 
     print("\n== Проверки ==")
     results = checks(settings, result)
     for name, ok in results:
         print(f"  {'PASS' if ok else 'FAIL'}  {name}")
+
+    save_run(settings, "run --small" if args.small else "run", result, results, gold)
+    print(f"\nОтчёт: {build_report(settings.data_dir).as_posix()}")
     return 0 if all(ok for _, ok in results) else 1
 
 
