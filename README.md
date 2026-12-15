@@ -4,6 +4,8 @@
 не замедляя ни одного запроса». Код написан для практикума с нуля и не повторяет ничей промышленный код;
 данные синтетические.
 
+![Короткий прогон в Docker: хронология, часы bronze, объёмы и семь PASS](docs/media/demo.gif)
+
 На обычном ноутбуке за пару минут вы прогоните весь путь логов: генерации пишутся в bronze, водяной знак решает,
 когда час полон, полные часы уходят в silver (Parquet), из silver строятся gold-отчёты, а bronze
 удаляется, только когда его прочитали все потребители. По дороге симуляция роняет хранилище, тормозит
@@ -44,6 +46,7 @@ cd medallion-logs-lab
 docker compose run --rm lab              # полный прогон
 docker compose run --rm lab run --small  # короткий прогон
 docker compose run --rm lab gold         # пересобрать gold из готового silver
+docker compose run --rm lab report       # пересобрать data/report.html
 ```
 
 Первый запуск соберёт образ (`python:3.12-slim` и две зависимости). Результаты появятся в папке
@@ -80,6 +83,7 @@ pip install -r requirements.txt
 python -m lab run           # 4 часа нагрузки в симуляции
 python -m lab run --small   # 2 часа нагрузки, то же самое быстрее
 python -m lab gold          # пересобрать gold-отчёты из готового silver
+python -m lab report        # пересобрать data/report.html из data/metrics.csv и data/run.json
 ```
 
 Всё пишется в папку `data/` (повторный `run` очищает её и начинает с нуля). Время в симуляции
@@ -107,8 +111,8 @@ python -m lab gold          # пересобрать gold-отчёты из го
 
 ## Ожидаемый результат
 
-Вывод состоит из разделов «Хронология», «Часы bronze», «Объёмы», трёх gold-отчётов и «Проверки».
-Прогон должен закончиться так:
+Вывод состоит из разделов «Хронология», «Часы bronze», «Объёмы», трёх gold-отчётов и «Проверки»,
+последняя строка — путь к отчёту `data/report.html`. Проверки должны пройти все:
 
 ```
 == Проверки ==
@@ -122,6 +126,39 @@ python -m lab gold          # пересобрать gold-отчёты из го
 ```
 
 Если хоть одна проверка `FAIL`, команда завершается с кодом 1.
+
+### Отчёт с графиками
+
+После прогона откройте `data/report.html` в браузере: это один файл без внешних библиотек и сети,
+он открывается офлайн. В нём итоговые цифры, три графика по минутам симуляции, таблица часов bronze,
+проверки и gold-отчёты. Графики строятся из двух файлов того же прогона: `data/metrics.csv` (состояние
+конвейера на каждой минуте: спулы подов, водяной знак, прогресс потребителей, объекты в bronze) и
+`data/run.json` (хронология, часы, объёмы, проверки, gold). Команда `python -m lab report` пересобирает
+отчёт из них, не запуская симуляцию заново.
+
+![Длина спула каждого пода по минутам симуляции](docs/media/chart-spool.png)
+
+Пока хранилище недоступно, тела копятся в спулах подов; `pod-d` умирает вместе с 48 телами,
+а `pod-c` после сбоя выгружает медленнее, чем пишет, и разгребает хвост больше часа.
+
+![Текущее время, водяной знак и прогресс потребителя traces](docs/media/chart-watermark.png)
+
+Во время сбоя водяной знак стоит, пока `pod-d` не признан мёртвым, затем догоняет текущее время со
+скоростью медленного `pod-c`; потребитель traces на паузе застывает и держит очистку bronze.
+
+Картинки в [docs/media/](docs/media/) сняты с полного прогона (`python -m lab run`) скриптом
+[scripts/make_media.py](scripts/make_media.py), а видео записано по сценарию
+[docs/media/demo.tape](docs/media/demo.tape) в [VHS](https://github.com/charmbracelet/vhs):
+
+```bash
+pip install -r requirements-media.txt      # только для картинок, лабе не нужно
+python -m playwright install chromium
+python -m lab run
+python scripts/make_media.py               # docs/media/*.png
+vhs docs/media/demo.tape                   # docs/media/demo.gif и demo.mp4
+```
+
+То же самое в CI: workflow `media` запускается вручную и кладёт результат в артефакт `media`.
 
 Цифры прогона по умолчанию (`python -m lab run`, они воспроизводятся точь-в-точь, потому что данные
 генерируются с фиксированным seed):
@@ -161,8 +198,13 @@ python -c "import duckdb; print(duckdb.sql(\"SELECT service, count(*) FROM 'data
 | [lab/pipeline.py](lab/pipeline.py) | симуляция по минутам: запись, загрузка, водяной знак, вердикт, экспорт в silver, очистка bronze |
 | [lab/silver.py](lab/silver.py) | экспорт полного часа в Parquet со схемой и флагом `content_lost` |
 | [lab/gold.py](lab/gold.py) | gold-отчёты на SQL поверх silver |
-| [lab/\_\_main\_\_.py](lab/__main__.py) | команды `run` и `gold`, отчёт и проверки |
+| [lab/report.py](lab/report.py) | `data/run.json` и HTML-отчёт `data/report.html` с графиками на inline SVG, только стандартная библиотека |
+| [lab/\_\_main\_\_.py](lab/__main__.py) | команды `run`, `gold` и `report`, текстовый вывод и проверки |
 | [Dockerfile](Dockerfile), [compose.yaml](compose.yaml) | образ и запуск в Docker с папкой `data/` на хосте |
+| [docs/snippets.md](docs/snippets.md) | два фрагмента кода для слайдов: водяной знак и условие удаления bronze |
+| [docs/media/](docs/media/) | картинки для слайдов, демо-видео и его сценарий `demo.tape` |
+| [scripts/make_media.py](scripts/make_media.py), [requirements-media.txt](requirements-media.txt) | снимки блоков отчёта через Playwright; зависимости отдельно от лабы |
+| [.github/workflows/](.github/workflows/) | `demo`: прогоны на Linux, Windows и в Docker; `media`: картинки и видео по кнопке |
 
 ## Упрощения
 
