@@ -18,3 +18,5 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: python -m lab run --small
+      - if: matrix.os == 'ubuntu-latest'
+        run: python -m lab run
