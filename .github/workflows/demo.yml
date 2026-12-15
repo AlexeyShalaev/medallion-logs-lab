@@ -12,20 +12,26 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: python -m lab run --small
+      - name: report is written
+        shell: bash
+        run: test -s data/report.html
       - if: matrix.os == 'ubuntu-latest'
         run: python -m lab run
+      - if: matrix.os == 'ubuntu-latest'
+        name: report is written after the full run
+        run: test -s data/report.html
 
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker compose build
       - run: LAB_UID=$(id -u) LAB_GID=$(id -g) docker compose run --rm lab run --small
       - name: results are on the host
-        run: ls data/silver/*.parquet data/gold/*.csv
+        run: ls data/silver/*.parquet data/gold/*.csv && test -s data/report.html
