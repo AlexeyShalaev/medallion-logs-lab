@@ -1,0 +1,9 @@
+services:
+  lab:
+    build: .
+    image: medallion-logs-lab
+    # Files in ./data belong to your user, not to root. On Linux set LAB_UID and LAB_GID if your ids are not 1000.
+    user: "${LAB_UID:-1000}:${LAB_GID:-1000}"
+    volumes:
+      - ./data:/app/data
+    command: ["run"]

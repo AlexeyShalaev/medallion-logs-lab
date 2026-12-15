@@ -48,9 +48,15 @@ def minute_label(minute: int) -> str:
 
 def run(settings: Settings) -> RunResult:
     data = settings.data_dir
-    if data.exists():
-        shutil.rmtree(data)
-    data.mkdir(parents=True)
+    # Empty the folder instead of removing it: in Docker it is a mounted volume and cannot be removed.
+    data.mkdir(parents=True, exist_ok=True)
+    for child in data.iterdir():
+        if child.name.startswith("."):
+            continue
+        if child.is_dir():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
 
     synth = Synth(settings.seed)
     compressor = zstandard.ZstdCompressor(level=3)

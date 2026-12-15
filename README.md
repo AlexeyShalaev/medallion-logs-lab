@@ -33,9 +33,32 @@
 - **Удаление по прогрессу потребителей.** Каждый потребитель сам отчитывается, докуда дочитал.
   Час bronze удаляется, только когда его прочитали все и прошёл срок хранения.
 
-## Установка
+## Быстрый старт в Docker
 
-Нужен Python 3.10 или новее. Docker, облако и база данных не нужны.
+Если не хочется ставить Python и пакеты на свой компьютер, нужен только Docker
+(Docker Desktop на Windows и macOS, Docker Engine с плагином compose на Linux):
+
+```bash
+git clone https://github.com/AlexeyShalaev/medallion-logs-lab.git
+cd medallion-logs-lab
+docker compose run --rm lab              # полный прогон
+docker compose run --rm lab run --small  # короткий прогон
+docker compose run --rm lab gold         # пересобрать gold из готового silver
+```
+
+Первый запуск соберёт образ (`python:3.12-slim` и две зависимости). Результаты появятся в папке
+`data/` рядом с репозиторием: контейнер пишет туда через volume и после прогона удаляется (`--rm`).
+На Linux, если ваш uid не 1000, запускайте так, чтобы файлы в `data/` принадлежали вам:
+
+```bash
+LAB_UID=$(id -u) LAB_GID=$(id -g) docker compose run --rm lab
+```
+
+Убрать за собой всё: `docker image rm medallion-logs-lab` и удалить папку репозитория.
+
+## Установка без Docker
+
+Нужен Python 3.10 или новее; облако и база данных не нужны.
 
 ```bash
 git clone https://github.com/AlexeyShalaev/medallion-logs-lab.git
@@ -59,7 +82,7 @@ python -m lab run --small   # 2 часа нагрузки, то же самое 
 python -m lab gold          # пересобрать gold-отчёты из готового silver
 ```
 
-Всё пишется в папку `data/` (её можно удалить, повторный `run` начинает с нуля). Время в симуляции
+Всё пишется в папку `data/` (повторный `run` очищает её и начинает с нуля). Время в симуляции
 условное: прогон идёт столько, сколько считает процессор, а не четыре часа.
 
 ## Что происходит в прогоне
@@ -139,6 +162,7 @@ python -c "import duckdb; print(duckdb.sql(\"SELECT service, count(*) FROM 'data
 | [lab/silver.py](lab/silver.py) | экспорт полного часа в Parquet со схемой и флагом `content_lost` |
 | [lab/gold.py](lab/gold.py) | gold-отчёты на SQL поверх silver |
 | [lab/\_\_main\_\_.py](lab/__main__.py) | команды `run` и `gold`, отчёт и проверки |
+| [Dockerfile](Dockerfile), [compose.yaml](compose.yaml) | образ и запуск в Docker с папкой `data/` на хосте |
 
 ## Упрощения
 

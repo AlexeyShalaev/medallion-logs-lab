@@ -20,3 +20,12 @@ jobs:
       - run: python -m lab run --small
       - if: matrix.os == 'ubuntu-latest'
         run: python -m lab run
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose build
+      - run: LAB_UID=$(id -u) LAB_GID=$(id -g) docker compose run --rm lab run --small
+      - name: results are on the host
+        run: ls data/silver/*.parquet data/gold/*.csv
